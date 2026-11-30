@@ -72,6 +72,7 @@
     .swatch.stop { background: #d26a18; }
     .swatch.optimal { height: 6px; background: #16834a; }
     .swatch.nearest { height: 4px; background: repeating-linear-gradient(90deg, #ed861c 0 7px, transparent 7px 12px); }
+    .swatch.two-opt { height: 6px; background: #8b45b5; }
     .swatch.building { width: 13px; height: 13px; border: 1px solid #819c8c; background: #dce9dc; }
     .tables { display: grid; grid-template-columns: minmax(240px, .75fr) minmax(480px, 1.5fr); gap: 18px; margin-top: 26px; }
     .coffee-results { display: grid; grid-template-columns: minmax(320px, 1fr) minmax(280px, .8fr); gap: 18px; margin-top: 26px; }
@@ -144,6 +145,8 @@
         <div class="coffee-actions">
           <button type="button" id="coffee-all">Όλες οι σειρές</button>
           <button type="button" id="coffee-nearest">Πλησιέστερος γείτονας</button>
+          <button type="button" id="coffee-two-opt">Διόρθωση (2-opt)</button>
+          <button type="button" id="coffee-two-opt">Διόρθωση (2-opt)</button>
         </div>
       </div>
       <div class="coffee-status" id="coffee-status" role="status" aria-live="polite"></div>
@@ -161,6 +164,7 @@
       <span><i class="swatch stop" aria-hidden="true"></i>Στάση καφέδων</span>
       <span><i class="swatch optimal" aria-hidden="true"></i>Όλες οι σειρές</span>
       <span><i class="swatch nearest" aria-hidden="true"></i>Πλησιέστερος γείτονας</span>
+      <span><i class="swatch two-opt" aria-hidden="true"></i>Διόρθωση (2-opt)</span>
     </div>
 
     <div class="coffee-results">
@@ -184,6 +188,26 @@
         </div>
       </section>
     </div>
+
+    <section class="panel table-panel" style="margin-top: 18px;">
+      <h2>Βήματα της διόρθωσης</h2>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>Γύρος</th><th>Δοκιμές</th><th>Αφαιρέθηκαν τα κομμάτια</th><th>Κέρδος (m)</th><th>Νέος γύρος</th><th>Μήκος (m)</th></tr></thead>
+          <tbody id="coffee-two-opt-steps"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel table-panel" style="margin-top: 18px;">
+      <h2>Βήματα της διόρθωσης</h2>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>Γύρος</th><th>Δοκιμές</th><th>Αφαιρέθηκαν τα κομμάτια</th><th>Κέρδος (m)</th><th>Νέος γύρος</th><th>Μήκος (m)</th></tr></thead>
+          <tbody id="coffee-two-opt-steps"></tbody>
+        </table>
+      </div>
+    </section>
 
     <div class="tables">
       <section class="panel table-panel">
@@ -285,6 +309,8 @@
     let coffeeDistanceTrees = new Map();
     let exactCoffeeRound = null;
     let nearestCoffeeRound = null;
+    let twoOptCoffeeRound = null;
+    const coffeeTwoOptSteps = document.getElementById("coffee-two-opt-steps");
 
     nodes.forEach((node) => {
       [fromSelect, toSelect].forEach((select) => {
@@ -430,6 +456,14 @@
       })
     });
 
+    const twoOptCoffeeSource = new ol.source.Vector();
+    const twoOptCoffeeLayer = new ol.layer.Vector({
+      source: twoOptCoffeeSource,
+      style: new ol.style.Style({
+        stroke: new ol.style.Stroke({ color: "#8b45b5", width: 10, lineCap: "round", lineJoin: "round" })
+      })
+    });
+
     const allCoordinates = [
       ...edges.flatMap((edge) => edge.coordinates),
       ...ktiria.flatMap((building) => building.perigramma)
@@ -442,7 +476,7 @@
 
     const map = new ol.Map({
       target: "map",
-      layers: [buildingLayer, roadLayer, arrowLayer, optimalCoffeeLayer, nearestCoffeeLayer, nodeLayer, routeLayer],
+      layers: [buildingLayer, roadLayer, arrowLayer, optimalCoffeeLayer, nearestCoffeeLayer, twoOptCoffeeLayer, nodeLayer, routeLayer],
       view: new ol.View({ projection, center: ol.extent.getCenter(extent), zoom: 2 })
     });
     map.getView().fit(extent, { size: map.getSize(), padding: [35, 35, 35, 35], maxZoom: 5 });
@@ -587,7 +621,8 @@
 
       coffeeRoundBody.innerHTML = [
         renderRow("Όλες οι σειρές", exactCoffeeRound),
-        renderRow("Πλησιέστερος γείτονας", nearestCoffeeRound)
+        renderRow("Πλησιέστερος γείτονας", nearestCoffeeRound),
+        renderRow("Διόρθωση (2-opt)", twoOptCoffeeRound)
       ].join("");
 
       if (exactCoffeeRound && nearestCoffeeRound
@@ -627,6 +662,9 @@
     function clearCoffeeRounds() {
       exactCoffeeRound = null;
       nearestCoffeeRound = null;
+      twoOptCoffeeRound = null;
+      coffeeTwoOptSteps.innerHTML = "";
+      twoOptCoffeeSource.clear();
       optimalCoffeeSource.clear();
       nearestCoffeeSource.clear();
       renderCoffeeResults();
@@ -772,10 +810,100 @@
       updateCoffeeStatus(round ? "" : "Ο πλησιέστερος γείτονας δεν μπορεί να ολοκληρώσει τον γύρο με τις επιλεγμένες στάσεις.");
     }
 
+
+    function runTwoOptCoffeeRound() {
+      if (!nearestCoffeeRound) runNearestCoffeeNeighbor();
+      if (!nearestCoffeeRound?.order || !Number.isFinite(nearestCoffeeRound.length)) {
+        twoOptCoffeeRound = { startId: Number(coffeeStartSelect.value), order: null,
+          length: null, tested: 0, elapsed: 0, message: "Δεν υπάρχει αρχικός ολοκληρωμένος γύρος." };
+        twoOptCoffeeSource.clear();
+        coffeeTwoOptSteps.innerHTML = "";
+        renderCoffeeResults();
+        updateCoffeeStatus("Η διόρθωση χρειάζεται ολοκληρωμένο γύρο πλησιέστερου γείτονα.");
+        return;
+      }
+
+      const startId = Number(coffeeStartSelect.value);
+      let currentOrder = nearestCoffeeRound.order.slice();
+      let currentRound = coffeeRoute(startId, currentOrder);
+      let totalTested = 0;
+      let iteration = 0;
+      const steps = [];
+      const startedAt = performance.now();
+
+      while (true) {
+        iteration += 1;
+        const count = currentOrder.length;
+        let testedThisPass = 0;
+        let bestOrder = null;
+        let bestRound = null;
+        let bestPair = null;
+
+        // Ακμές (v[i],v[i+1]) του κλειστού γύρου. Παραλείπονται
+        // γειτονικές ακμές, μαζί με το ζεύγος που ακουμπά στο κλείσιμο.
+        for (let i = 0; i < count; i += 1) {
+          for (let j = i + 2; j < count; j += 1) {
+            if (i === 0 && j === count - 1) continue;
+            testedThisPass += 1;
+            totalTested += 1;
+            const candidateOrder = currentOrder.slice();
+            const reversed = candidateOrder.slice(i + 1, j + 1).reverse();
+            candidateOrder.splice(i + 1, j - i, ...reversed);
+            const candidateRound = coffeeRoute(startId, candidateOrder);
+            if (candidateRound && candidateRound.length < (bestRound?.length ?? currentRound.length)) {
+              bestOrder = candidateOrder;
+              bestRound = candidateRound;
+              bestPair = [i, j];
+            }
+          }
+        }
+
+        if (!bestRound) {
+          steps.push({ iteration, tested: testedThisPass,
+            removed: "καμία αλλαγή δεν κερδίζει, τέλος", gain: 0,
+            order: currentOrder.slice(), length: currentRound.length });
+          break;
+        }
+
+        const gain = currentRound.length - bestRound.length;
+        const cycle = [startId, ...currentOrder, startId];
+        const firstEdge = [cycle[bestPair[0]], cycle[bestPair[0] + 1]]
+          .map((id) => nodes.find((node) => node.id === id).letter).join("–");
+        const secondEdge = [cycle[bestPair[1]], cycle[bestPair[1] + 1]]
+          .map((id) => nodes.find((node) => node.id === id).letter).join("–");
+        steps.push({ iteration, tested: testedThisPass,
+          removed: firstEdge + " και " + secondEdge, gain,
+          order: bestOrder.slice(), length: bestRound.length });
+        currentOrder = bestOrder;
+        currentRound = bestRound;
+      }
+
+      const elapsed = performance.now() - startedAt;
+      twoOptCoffeeRound = { startId, order: currentOrder, length: currentRound.length,
+        routeEdges: currentRound.routeEdges, tested: totalTested, elapsed };
+      coffeeTwoOptSteps.innerHTML = steps.map((step) => {
+        const routeText = [startId, ...step.order, startId]
+          .map((id) => nodes.find((node) => node.id === id).letter).join(" → ");
+        return `<tr>
+          <td class="number">${step.iteration}</td>
+          <td class="number">${coffeeCountFormat.format(step.tested)}</td>
+          <td>${step.removed}</td>
+          <td class="number">${formatCoffeeNumber(step.gain)}</td>
+          <td>${routeText}</td>
+          <td class="number">${formatCoffeeNumber(step.length)}</td>
+        </tr>`;
+      }).join("");
+      drawCoffeeRound(twoOptCoffeeSource, currentRound);
+      renderCoffeeResults();
+      const saved = nearestCoffeeRound.length - currentRound.length;
+      updateCoffeeStatus(`2-opt: από ${formatCoffeeNumber(nearestCoffeeRound.length)} m σε ${formatCoffeeNumber(currentRound.length)} m · κέρδος ${formatCoffeeNumber(saved)} m · ${coffeeCountFormat.format(totalTested)} δοκιμές.`);
+    }
+
     coffeeStartSelect.addEventListener("change", refreshCoffeeSelection);
     coffeeStops.addEventListener("change", refreshCoffeeSelection);
     document.getElementById("coffee-all").addEventListener("click", runAllCoffeeOrders);
     document.getElementById("coffee-nearest").addEventListener("click", runNearestCoffeeNeighbor);
+    document.getElementById("coffee-two-opt").addEventListener("click", runTwoOptCoffeeRound);
 
     function renderRoute() {
       const path = dijkstra(Number(fromSelect.value), Number(toSelect.value));
